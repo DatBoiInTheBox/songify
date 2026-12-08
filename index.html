@@ -50,6 +50,8 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .stats{display:flex;justify-content:space-between;color:var(--mute);margin-bottom:12px}
 @media (prefers-reduced-motion:no-preference){.seg i{transition:none}}
 #embed{position:fixed;bottom:0;left:0;width:300px;height:152px;opacity:0;pointer-events:none;z-index:-1}
+#embed.show{opacity:1;pointer-events:auto;z-index:20;left:12px;bottom:12px;border-radius:14px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+@media (max-width:700px){main{padding-bottom:190px}}
 </style>
 </head>
 <body>
@@ -65,12 +67,12 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <div id="authBox" class="hide" style="margin-top:14px">
       <label for="cid">Your Spotify Client ID</label>
       <input type="text" id="cid" autocomplete="off" placeholder="32-character client ID">
-      <small>Needed to read a playlist’s tracks. Create a free app at <code>developer.spotify.com/dashboard</code> and add this exact Redirect URI: <code id="redir"></code></small>
+      <small>Only needed if the automatic read fails (for example a private playlist). Create a free app at <code>developer.spotify.com/dashboard</code> and add this exact Redirect URI: <code id="redir"></code></small>
     </div>
 
     <div class="actions"><button class="main" id="go">Start game</button></div>
     <div id="err" class="err"></div>
-    <small>Tip: pasting track links skips the login step entirely. Serve this file over <code>http://127.0.0.1</code> (for example <code>python3 -m http.server</code>) for playlist login to work.</small>
+    <small>Playlists are read automatically (public playlists, first 100 songs). The Client ID login is only a fallback and needs this file served over <code>http://127.0.0.1</code>.</small>
   </section>
 
   <section id="game" class="hide">
@@ -111,7 +113,7 @@ const store = {
   set(k,v){ try{ localStorage.setItem(k,v) }catch(e){} }
 };
 let tracks = [], order = [], idx = 0, attempt = 0, done = false, picked = null;
-let wins = 0, played = 0, ctrl = null, timer = null, raf = null, pending = false, loadedId = null;
+let wins = 0, played = 0, ctrl = null, timer = null, hardTimer = null, raf = null, pending = false, loadedId = null;
 
 $('redir').textContent = REDIRECT;
 $('cid').value = store.get('clipped_cid') || '';
@@ -143,10 +145,6 @@ async function ensureController(firstId){
 const trackId = t => (t.match(/track[\/:]([A-Za-z0-9]{22})/) || [])[1];
 const playlistId = t => (t.match(/playlist[\/:]([A-Za-z0-9]{22})/) || [])[1];
 
-$('src').addEventListener('input', () => {
-  $('authBox').classList.toggle('hide', !playlistId($('src').value));
-});
-$('authBox').classList.toggle('hide', !playlistId($('src').value));
 
 $('go').onclick = async () => {
   $('err').textContent = '';
@@ -155,8 +153,14 @@ $('go').onclick = async () => {
   try {
     const pid = playlistId(text);
     if (pid) {
+      $('go').disabled = true; $('go').textContent = 'Reading playlist…';
+      let got = null, name = 'Your playlist';
+      try { const r = await scrapePlaylist(pid); got = r.tracks; name = r.name; } catch (e) { console.warn(e); }
+      $('go').disabled = false; $('go').textContent = 'Start game';
+      if (got && got.length >= 2) { tracks = got; begin(name); return; }
+      $('authBox').classList.remove('hide');
       const cid = $('cid').value.trim();
-      if (!cid) throw new Error('Add your Spotify Client ID to read a playlist, or paste track links instead.');
+      if (!cid) throw new Error("Couldn't read that playlist automatically. Make sure it's public, or add a Spotify Client ID below to log in instead.");
       store.set('clipped_cid', cid);
       await startAuth(cid, pid);
     } else {
@@ -170,6 +174,31 @@ $('go').onclick = async () => {
     }
   } catch (e) { $('go').disabled = false; $('go').textContent = 'Start game'; $('err').textContent = e.message; }
 };
+
+const PROXIES = [u => u, u => 'https://corsproxy.io/?' + encodeURIComponent(u), u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u)];
+async function scrapePlaylist(pid){
+  const target = 'https://open.spotify.com/embed/playlist/' + pid;
+  for (const p of PROXIES) {
+    try {
+      const r = await fetch(p(target)); if (!r.ok) continue;
+      const html = await r.text();
+      const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/); if (!m) continue;
+      const out = [], seen = new Set(); let name = '';
+      (function walk(o){
+        if (!o || typeof o !== 'object') return;
+        if (Array.isArray(o)) { o.forEach(walk); return; }
+        if (typeof o.uri === 'string' && o.uri.startsWith('spotify:track:') && o.title) {
+          const id = o.uri.split(':')[2];
+          if (!seen.has(id)) { seen.add(id); out.push({ id, name: o.title, artist: (o.subtitle || '').replace(/\u00a0/g, ' '), art: '' }); }
+        }
+        if (!name && o.type === 'playlist' && typeof o.name === 'string') name = o.name;
+        Object.values(o).forEach(walk);
+      })(JSON.parse(m[1]));
+      if (out.length >= 2) return { tracks: out, name: name || 'Your playlist' };
+    } catch (e) {}
+  }
+  throw new Error('Could not read playlist');
+}
 
 async function oembed(id){
   try {
@@ -238,7 +267,7 @@ function begin(title){
 }
 
 async function nextRound(){
-  stop();
+  stop(); $('embed').classList.remove('show');
   idx++; if (idx >= order.length) { order = shuffle(order); idx = 0; }
   attempt = 0; done = false; picked = null; $('guess').value = ''; $('submit').disabled = true;
   $('result').classList.add('hide'); $('guessBox').classList.remove('hide');
@@ -274,6 +303,7 @@ async function play(){
   if (!ctrl) return;
   stop();
   pending = true; $('play').textContent = '■'; $('status').textContent = 'Playing…';
+  hardTimer = setTimeout(stop, limit() * 1000 + 2500); // safety net if Spotify never reports playback
   ctrl.seek(0); ctrl.play();
   setTimeout(() => { if (pending) $('status').textContent = 'Starting… (Spotify may need a moment)'; }, 1500);
 }
@@ -296,8 +326,9 @@ function beginClock(){
   timer = setTimeout(stop, ms);
 }
 function stop(){
-  clearTimeout(timer); cancelAnimationFrame(raf); pending = false;
-  try { ctrl && ctrl.pause(); } catch (e) {}
+  clearTimeout(timer); clearTimeout(hardTimer); cancelAnimationFrame(raf); pending = false;
+  const pause = () => { try { ctrl && ctrl.pause(); } catch (e) {} };
+  pause(); [200, 600, 1400].forEach(ms => setTimeout(() => { if (!pending) pause(); }, ms)); // repeat in case the first pause is missed
   $('play').textContent = '▶';
   if (!done) $('status').textContent = 'Press play';
   document.querySelectorAll('.seg i').forEach(i => i.style.width = '0');
@@ -352,6 +383,8 @@ function finish(won){
   $('name').textContent = t.name; $('artist').textContent = t.artist;
   $('art').src = t.art || ''; $('art').style.visibility = t.art ? 'visible' : 'hidden';
   $('score').textContent = `${wins} / ${played} correct`;
+  $('embed').classList.add('show');
+  if (!t.art) oembed(t.id).then(o => { if (o && o.art) { t.art = o.art; if (cur() === t) { $('art').src = o.art; $('art').style.visibility = 'visible'; } } });
   $('clipinfo').textContent = 'Full clip'; $('status').textContent = 'Press play to hear 15s';
   document.querySelectorAll('.seg').forEach(s => s.classList.add('on'));
 }
