@@ -49,8 +49,10 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .reveal h2{margin:0;font:800 1.3rem/1.2 'Bricolage Grotesque',Inter,sans-serif}
 .stats{display:flex;justify-content:space-between;color:var(--mute);margin-bottom:12px}
 @media (prefers-reduced-motion:no-preference){.seg i{transition:none}}
-#embed{position:fixed;bottom:0;left:0;width:300px;height:152px;opacity:0;pointer-events:none;z-index:-1}
-#embed.show{opacity:1;pointer-events:auto;z-index:20;left:12px;bottom:12px;border-radius:14px;overflow:hidden;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+#embed{position:fixed;left:12px;bottom:12px;width:360px;max-width:calc(100vw - 24px);height:152px;border-radius:14px;overflow:hidden;z-index:20;box-shadow:0 8px 30px rgba(0,0,0,.4)}
+#embed iframe{width:100%;height:100%;border:0;display:block}
+#cover{position:absolute;inset:0;background:var(--card);border:1px solid var(--line);border-radius:14px;display:grid;place-items:center;text-align:center;color:var(--mute);font-weight:600}
+#embed.show #cover,#embed.unlock #cover{display:none}
 @media (max-width:700px){main{padding-bottom:190px}}
 </style>
 </head>
@@ -102,7 +104,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
     <button id="back">Change playlist</button>
   </section>
 </main>
-<div id="embed"></div>
+<div id="embed"><div id="embedInner"></div><div id="cover">Mystery song<br><small>Revealed after the round</small></div></div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -113,7 +115,7 @@ const store = {
   set(k,v){ try{ localStorage.setItem(k,v) }catch(e){} }
 };
 let tracks = [], order = [], idx = 0, attempt = 0, done = false, picked = null;
-let wins = 0, played = 0, ctrl = null, timer = null, hardTimer = null, raf = null, pending = false, loadedId = null;
+let wins = 0, played = 0, ctrl = null, timer = null, hardTimer = null, unlockTimer = null, lastPos = 0, raf = null, pending = false, loadedId = null;
 
 $('redir').textContent = REDIRECT;
 $('cid').value = store.get('clipped_cid') || '';
@@ -130,10 +132,12 @@ async function ensureController(firstId){
   if (ctrl) return ctrl;
   const api = await apiReady;
   return new Promise(res => {
-    api.createController($('embed'), { uri: 'spotify:track:' + firstId, width: 300, height: 152 }, c => {
+    api.createController($('embedInner'), { uri: 'spotify:track:' + firstId, width: '100%', height: 152 }, c => {
       ctrl = c; loadedId = firstId;
       c.addListener('playback_update', e => {
-        if (pending && e.data && !e.data.isPaused) { pending = false; beginClock(); }
+        const d = e.data; if (!d) return;
+        lastPos = d.position || 0;
+        if (pending && !d.isPaused) { pending = false; beginClock(); }
       });
       c.addListener('ready', () => { $('status').textContent = 'Press play'; });
       res(c);
@@ -267,7 +271,7 @@ function begin(title){
 }
 
 async function nextRound(){
-  stop(); $('embed').classList.remove('show');
+  stop(); $('embed').classList.remove('show', 'unlock');
   idx++; if (idx >= order.length) { order = shuffle(order); idx = 0; }
   attempt = 0; done = false; picked = null; $('guess').value = ''; $('submit').disabled = true;
   $('result').classList.add('hide'); $('guessBox').classList.remove('hide');
@@ -276,7 +280,7 @@ async function nextRound(){
   draw();
   const t = cur();
   const c = await ensureController(t.id);
-  if (loadedId !== t.id) { c.loadUri('spotify:track:' + t.id); loadedId = t.id; }
+  if (loadedId !== t.id) { c.loadUri('spotify:track:' + t.id); loadedId = t.id; lastPos = 0; }
 }
 const cur = () => tracks[order[idx]];
 
@@ -304,10 +308,17 @@ async function play(){
   stop();
   pending = true; $('play').textContent = '■'; $('status').textContent = 'Playing…';
   hardTimer = setTimeout(stop, limit() * 1000 + 2500); // safety net if Spotify never reports playback
-  ctrl.seek(0); ctrl.play();
+  unlockTimer = setTimeout(() => {
+    if (!pending) return;
+    clearTimeout(hardTimer); hardTimer = setTimeout(stop, 30000);
+    $('embed').classList.add('unlock');
+    $('status').textContent = 'Spotify blocked autoplay: press the play button in the player (bottom left) once.';
+  }, 3000);
+  if (lastPos > 300) { ctrl.seek(0); setTimeout(() => { if (pending) ctrl.play(); }, 250); } else ctrl.play();
   setTimeout(() => { if (pending) $('status').textContent = 'Starting… (Spotify may need a moment)'; }, 1500);
 }
 function beginClock(){
+  clearTimeout(unlockTimer); if (!done) $('embed').classList.remove('unlock');
   const ms = limit() * 1000, t0 = performance.now();
   const segs = [...document.querySelectorAll('.seg i')];
   segs.forEach(i => i.style.width = '0');
@@ -326,7 +337,7 @@ function beginClock(){
   timer = setTimeout(stop, ms);
 }
 function stop(){
-  clearTimeout(timer); clearTimeout(hardTimer); cancelAnimationFrame(raf); pending = false;
+  clearTimeout(timer); clearTimeout(hardTimer); clearTimeout(unlockTimer); cancelAnimationFrame(raf); pending = false;
   const pause = () => { try { ctrl && ctrl.pause(); } catch (e) {} };
   pause(); [200, 600, 1400].forEach(ms => setTimeout(() => { if (!pending) pause(); }, ms)); // repeat in case the first pause is missed
   $('play').textContent = '▶';
