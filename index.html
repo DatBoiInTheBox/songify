@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clipped – guess the song from your playlist</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;800&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#15112b;--card:#211a44;--line:#3a3070;--tx:#f3eeff;--mute:#a99fd6;--acc:#ffb84d;--ok:#5fe0a0;--bad:#ff6b8b;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:#f4f1ff;--card:#fff;--line:#d5cdf5;--tx:#1d1640;--mute:#6a5fa0;--acc:#d97b00;--ok:#14935a;--bad:#d0345a;color-scheme:light}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 Inter,system-ui,sans-serif;min-height:100vh}
+main{max-width:560px;margin:0 auto;padding:28px 18px 60px}
+h1{font:800 2.6rem/1 'Bricolage Grotesque',Inter,sans-serif;margin:0 0 6px;letter-spacing:-.03em}
+p.sub{color:var(--mute);margin:0 0 22px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:16px}
+label{display:block;font-weight:600;margin:0 0 6px}
+textarea,input[type=text]{width:100%;background:transparent;color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:11px 12px;font:inherit}
+textarea{min-height:92px;resize:vertical}
+textarea:focus,input:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+small{color:var(--mute);display:block;margin-top:6px}
+code{background:rgba(127,110,220,.2);padding:1px 5px;border-radius:5px;font-size:.88em;word-break:break-all}
+button{font:600 1rem Inter,sans-serif;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--tx);padding:10px 16px;cursor:pointer}
+button.main{background:var(--acc);color:#1b1230;border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.err{color:var(--bad);margin-top:10px;white-space:pre-wrap}
+.hide{display:none!important}
+.bar{display:flex;gap:4px;height:14px;margin:6px 0 10px}
+.seg{position:relative;border-radius:5px;background:var(--line);overflow:hidden;opacity:.55}
+.seg.on{opacity:1}
+.seg i{position:absolute;inset:0 auto 0 0;width:0;background:var(--acc)}
+.times{display:flex;justify-content:space-between;color:var(--mute);font-size:.8rem}
+.playrow{display:flex;align-items:center;gap:14px;margin:18px 0}
+#play{width:68px;height:68px;border-radius:50%;padding:0;font-size:1.6rem;display:grid;place-items:center}
+.meta{color:var(--mute)}
+.slots{display:grid;gap:6px;margin:14px 0}
+.slot{border:1px solid var(--line);border-radius:9px;padding:8px 12px;min-height:40px;color:var(--mute);display:flex;justify-content:space-between;gap:8px}
+.slot.wrong{color:var(--tx);border-color:var(--bad)}
+.slot.skip{font-style:italic}
+.slot.right{color:var(--tx);border-color:var(--ok)}
+.pick{position:relative}
+#list{position:absolute;left:0;right:0;top:100%;z-index:5;background:var(--card);border:1px solid var(--line);border-radius:10px;max-height:230px;overflow:auto;margin-top:4px}
+#list div{padding:9px 12px;cursor:pointer}
+#list div:hover,#list div.sel{background:rgba(127,110,220,.25)}
+.actions{display:flex;gap:10px;margin-top:12px}
+.actions button{flex:1}
+.reveal{display:flex;gap:14px;align-items:center}
+.reveal img{width:84px;height:84px;border-radius:10px;object-fit:cover;background:var(--line)}
+.reveal h2{margin:0;font:800 1.3rem/1.2 'Bricolage Grotesque',Inter,sans-serif}
+.stats{display:flex;justify-content:space-between;color:var(--mute);margin-bottom:12px}
+@media (prefers-reduced-motion:no-preference){.seg i{transition:none}}
+#embed{position:fixed;bottom:0;left:0;width:300px;height:152px;opacity:0;pointer-events:none;z-index:-1}
+</style>
+</head>
+<body>
+<main>
+  <h1>Clipped</h1>
+  <p class="sub">Name the song from a snippet. Every wrong guess unlocks a longer clip.</p>
+
+  <section id="setup" class="card">
+    <label for="src">Playlist link, or track links (one per line)</label>
+    <textarea id="src" placeholder="https://open.spotify.com/playlist/…"></textarea>
+    <small>Spotify’s embed code works too – just paste it and the link inside is picked up.</small>
+
+    <div id="authBox" class="hide" style="margin-top:14px">
+      <label for="cid">Your Spotify Client ID</label>
+      <input type="text" id="cid" autocomplete="off" placeholder="32-character client ID">
+      <small>Needed to read a playlist’s tracks. Create a free app at <code>developer.spotify.com/dashboard</code> and add this exact Redirect URI: <code id="redir"></code></small>
+    </div>
+
+    <div class="actions"><button class="main" id="go">Start game</button></div>
+    <div id="err" class="err"></div>
+    <small>Tip: pasting track links skips the login step entirely. Serve this file over <code>http://127.0.0.1</code> (for example <code>python3 -m http.server</code>) for playlist login to work.</small>
+  </section>
+
+  <section id="game" class="hide">
+    <div class="stats"><span id="pl">–</span><span id="score"></span></div>
+    <div class="card">
+      <div class="bar" id="bar"></div>
+      <div class="times" id="times"></div>
+      <div class="playrow">
+        <button class="main" id="play" aria-label="Play snippet">▶</button>
+        <div><div id="clipinfo" style="font-weight:600"></div><div class="meta" id="status">Loading player…</div></div>
+      </div>
+      <div class="slots" id="slots"></div>
+
+      <div id="guessBox">
+        <div class="pick">
+          <input type="text" id="guess" autocomplete="off" placeholder="Search your playlist for the song…" aria-label="Guess">
+          <div id="list" class="hide"></div>
+        </div>
+        <div class="actions"><button id="skip">Skip (+ time)</button><button class="main" id="submit" disabled>Guess</button></div>
+      </div>
+
+      <div id="result" class="hide">
+        <div class="reveal"><img id="art" alt=""><div><div id="verdict" class="meta"></div><h2 id="name"></h2><div class="meta" id="artist"></div></div></div>
+        <div class="actions"><button id="replay">Play full clip</button><button class="main" id="next">Next song</button></div>
+      </div>
+    </div>
+    <button id="back">Change playlist</button>
+  </section>
+</main>
+<div id="embed"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const STEPS = [0.1, 1, 3, 5, 10, 15];
+const REDIRECT = location.origin + location.pathname;
+const store = {
+  get(k){ try{ return localStorage.getItem(k) }catch(e){ return null } },
+  set(k,v){ try{ localStorage.setItem(k,v) }catch(e){} }
+};
+let tracks = [], order = [], idx = 0, attempt = 0, done = false, picked = null;
+let wins = 0, played = 0, ctrl = null, timer = null, raf = null, pending = false, loadedId = null;
+
+$('redir').textContent = REDIRECT;
+$('cid').value = store.get('clipped_cid') || '';
+$('src').value = store.get('clipped_src') || '';
+
+/* ---------- Spotify Embed API ---------- */
+const apiReady = new Promise(res => { window.onSpotifyIframeApiReady = api => res(api); });
+const s = document.createElement('script');
+s.src = 'https://open.spotify.com/embed/iframe-api/v1'; s.async = true;
+s.onerror = () => { $('status').textContent = 'Could not load the Spotify player (check your connection).'; };
+document.head.appendChild(s);
+
+async function ensureController(firstId){
+  if (ctrl) return ctrl;
+  const api = await apiReady;
+  return new Promise(res => {
+    api.createController($('embed'), { uri: 'spotify:track:' + firstId, width: 300, height: 152 }, c => {
+      ctrl = c; loadedId = firstId;
+      c.addListener('playback_update', e => {
+        if (pending && e.data && !e.data.isPaused) { pending = false; beginClock(); }
+      });
+      c.addListener('ready', () => { $('status').textContent = 'Press play'; });
+      res(c);
+    });
+  });
+}
+
+/* ---------- Parsing + loading ---------- */
+const trackId = t => (t.match(/track[\/:]([A-Za-z0-9]{22})/) || [])[1];
+const playlistId = t => (t.match(/playlist[\/:]([A-Za-z0-9]{22})/) || [])[1];
+
+$('src').addEventListener('input', () => {
+  $('authBox').classList.toggle('hide', !playlistId($('src').value));
+});
+$('authBox').classList.toggle('hide', !playlistId($('src').value));
+
+$('go').onclick = async () => {
+  $('err').textContent = '';
+  const text = $('src').value.trim();
+  store.set('clipped_src', text);
+  try {
+    const pid = playlistId(text);
+    if (pid) {
+      const cid = $('cid').value.trim();
+      if (!cid) throw new Error('Add your Spotify Client ID to read a playlist, or paste track links instead.');
+      store.set('clipped_cid', cid);
+      await startAuth(cid, pid);
+    } else {
+      const ids = [...new Set((text.match(/track[\/:][A-Za-z0-9]{22}/g) || []).map(trackId))];
+      if (ids.length < 2) throw new Error('Paste a playlist link, or at least 2 track links.');
+      $('go').disabled = true; $('go').textContent = 'Loading…';
+      tracks = (await Promise.all(ids.map(oembed))).filter(Boolean);
+      $('go').disabled = false; $('go').textContent = 'Start game';
+      if (tracks.length < 2) throw new Error('Could not load those tracks.');
+      begin('Your tracks');
+    }
+  } catch (e) { $('go').disabled = false; $('go').textContent = 'Start game'; $('err').textContent = e.message; }
+};
+
+async function oembed(id){
+  try {
+    const r = await fetch('https://open.spotify.com/oembed?url=' + encodeURIComponent('https://open.spotify.com/track/' + id));
+    const j = await r.json();
+    return { id, name: j.title, artist: '', art: j.thumbnail_url || '' };
+  } catch (e) { return null; }
+}
+
+/* ---------- PKCE login for playlists ---------- */
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+async function startAuth(cid, pid){
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  sessionStorage.setItem('clipped_auth', JSON.stringify({ verifier, cid, pid }));
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    response_type: 'code', client_id: cid, redirect_uri: REDIRECT,
+    code_challenge_method: 'S256', code_challenge: challenge
+  });
+}
+async function finishAuth(code){
+  const a = JSON.parse(sessionStorage.getItem('clipped_auth') || 'null');
+  history.replaceState({}, '', REDIRECT);
+  if (!a) return;
+  try {
+    $('go').textContent = 'Loading playlist…';
+    const r = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: a.cid, grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: a.verifier })
+    });
+    const t = await r.json();
+    if (!t.access_token) throw new Error('Login failed: ' + (t.error_description || t.error));
+    const auth = { headers: { Authorization: 'Bearer ' + t.access_token } };
+    let url = `https://api.spotify.com/v1/playlists/${a.pid}?fields=name`;
+    const meta = await (await fetch(url, auth)).json();
+    url = `https://api.spotify.com/v1/playlists/${a.pid}/tracks?limit=100`;
+    const out = [];
+    while (url && out.length < 1000) {
+      const res = await fetch(url, auth);
+      if (!res.ok) throw new Error('Spotify would not share this playlist (' + res.status + '). Spotify restricts some playlists for apps – paste track links instead.');
+      const j = await res.json();
+      (j.items || []).forEach(it => {
+        const tr = it.track || it.item;
+        if (tr && tr.id && tr.type === 'track' && !tr.is_local)
+          out.push({ id: tr.id, name: tr.name, artist: tr.artists.map(x => x.name).join(', '), art: (tr.album.images[1] || tr.album.images[0] || {}).url || '' });
+      });
+      url = j.next;
+    }
+    if (out.length < 2) throw new Error('Found fewer than 2 playable tracks in that playlist.');
+    tracks = out; begin(meta.name || 'Your playlist');
+  } catch (e) { $('err').textContent = e.message; $('go').textContent = 'Start game'; }
+  sessionStorage.removeItem('clipped_auth');
+}
+const code = new URLSearchParams(location.search).get('code');
+if (code) finishAuth(code);
+
+/* ---------- Game ---------- */
+function shuffle(a){ a = a.slice(); for (let i=a.length-1;i>0;i--){ const j=Math.random()*(i+1)|0; [a[i],a[j]]=[a[j],a[i]]; } return a; }
+const fmt = n => n < 1 ? n + 's' : n + 's';
+
+function begin(title){
+  $('setup').classList.add('hide'); $('game').classList.remove('hide');
+  $('pl').textContent = title + ' · ' + tracks.length + ' songs';
+  order = shuffle(tracks.map((_, i) => i)); idx = -1; wins = 0; played = 0;
+  nextRound();
+}
+
+async function nextRound(){
+  stop();
+  idx++; if (idx >= order.length) { order = shuffle(order); idx = 0; }
+  attempt = 0; done = false; picked = null; $('guess').value = ''; $('submit').disabled = true;
+  $('result').classList.add('hide'); $('guessBox').classList.remove('hide');
+  $('status').textContent = ctrl ? 'Press play' : 'Loading player…';
+  $('score').textContent = `${wins} / ${played} correct`;
+  draw();
+  const t = cur();
+  const c = await ensureController(t.id);
+  if (loadedId !== t.id) { c.loadUri('spotify:track:' + t.id); loadedId = t.id; }
+}
+const cur = () => tracks[order[idx]];
+
+function draw(){
+  const bar = $('bar'), times = $('times'), slots = $('slots');
+  bar.innerHTML = ''; times.innerHTML = ''; slots.innerHTML = '';
+  STEPS.forEach((n, i) => {
+    const prev = i ? STEPS[i-1] : 0;
+    const d = document.createElement('div');
+    d.className = 'seg' + (i <= attempt ? ' on' : '');
+    d.style.flex = Math.max(n - prev, .6); d.innerHTML = '<i></i>';
+    bar.appendChild(d);
+    const sp = document.createElement('span'); sp.textContent = fmt(n); times.appendChild(sp);
+    const sl = document.createElement('div'); sl.className = 'slot'; sl.id = 'slot' + i; sl.textContent = i < attempt ? '' : (i === attempt && !done ? 'Your guess…' : '');
+    slots.appendChild(sl);
+  });
+  $('clipinfo').textContent = done ? 'Full clip' : `Clip length: ${fmt(STEPS[attempt])}`;
+}
+function fillSlot(i, text, cls){ const s = $('slot' + i); s.className = 'slot ' + cls; s.textContent = text; }
+
+/* playback */
+function limit(){ return done ? 15 : STEPS[attempt]; }
+async function play(){
+  if (!ctrl) return;
+  stop();
+  pending = true; $('play').textContent = '■'; $('status').textContent = 'Playing…';
+  ctrl.seek(0); ctrl.play();
+  setTimeout(() => { if (pending) $('status').textContent = 'Starting… (Spotify may need a moment)'; }, 1500);
+}
+function beginClock(){
+  const ms = limit() * 1000, t0 = performance.now();
+  const segs = [...document.querySelectorAll('.seg i')];
+  segs.forEach(i => i.style.width = '0');
+  const lim = limit();
+  const tick = () => {
+    const el = Math.min((performance.now() - t0) / 1000, lim);
+    let left = el;
+    segs.forEach((f, i) => {
+      const prev = i ? STEPS[i-1] : 0, len = STEPS[i] - prev;
+      const used = Math.max(0, Math.min(len, left - prev));
+      f.style.width = (used / len * 100) + '%';
+    });
+    if (el < lim) raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  timer = setTimeout(stop, ms);
+}
+function stop(){
+  clearTimeout(timer); cancelAnimationFrame(raf); pending = false;
+  try { ctrl && ctrl.pause(); } catch (e) {}
+  $('play').textContent = '▶';
+  if (!done) $('status').textContent = 'Press play';
+  document.querySelectorAll('.seg i').forEach(i => i.style.width = '0');
+}
+$('play').onclick = () => $('play').textContent === '■' ? stop() : play();
+$('replay').onclick = play;
+
+/* guessing */
+const label = t => t.artist ? `${t.name} — ${t.artist}` : t.name;
+const list = $('list');
+$('guess').addEventListener('input', () => {
+  picked = null; $('submit').disabled = true;
+  const q = $('guess').value.trim().toLowerCase();
+  list.innerHTML = '';
+  if (!q) return list.classList.add('hide');
+  const hits = tracks.filter(t => label(t).toLowerCase().includes(q)).slice(0, 8);
+  hits.forEach(t => {
+    const d = document.createElement('div'); d.textContent = label(t);
+    d.onmousedown = e => { e.preventDefault(); choose(t); };
+    list.appendChild(d);
+  });
+  list.classList.toggle('hide', !hits.length);
+});
+$('guess').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); if (picked) submit(); else if (list.firstChild) list.firstChild.onmousedown(e); }
+});
+$('guess').addEventListener('blur', () => list.classList.add('hide'));
+function choose(t){ picked = t; $('guess').value = label(t); list.classList.add('hide'); $('submit').disabled = false; }
+
+function sameSong(a, b){ return a.id === b.id || (a.name === b.name && a.artist === b.artist); }
+function submit(){
+  if (!picked || done) return;
+  stop();
+  if (sameSong(picked, cur())) { fillSlot(attempt, label(picked), 'right'); finish(true); }
+  else { fillSlot(attempt, label(picked), 'wrong'); advance(); }
+}
+function skip(){ if (done) return; stop(); fillSlot(attempt, 'Skipped', 'skip'); advance(); }
+function advance(){
+  attempt++;
+  if (attempt >= STEPS.length) { attempt = STEPS.length - 1; finish(false); return; }
+  $('guess').value = ''; picked = null; $('submit').disabled = true;
+  document.querySelectorAll('.seg').forEach((s, i) => s.classList.toggle('on', i <= attempt));
+  $('clipinfo').textContent = `Clip length: ${fmt(STEPS[attempt])}`;
+  $('slot' + attempt).textContent = 'Your guess…';
+}
+function finish(won){
+  done = true; played++; if (won) wins++;
+  const t = cur();
+  $('guessBox').classList.add('hide'); $('result').classList.remove('hide');
+  $('verdict').textContent = won ? `Correct – got it with a ${fmt(STEPS[attempt])} clip` : 'Not this time. It was:';
+  $('verdict').style.color = won ? 'var(--ok)' : 'var(--bad)';
+  $('name').textContent = t.name; $('artist').textContent = t.artist;
+  $('art').src = t.art || ''; $('art').style.visibility = t.art ? 'visible' : 'hidden';
+  $('score').textContent = `${wins} / ${played} correct`;
+  $('clipinfo').textContent = 'Full clip'; $('status').textContent = 'Press play to hear 15s';
+  document.querySelectorAll('.seg').forEach(s => s.classList.add('on'));
+}
+$('submit').onclick = submit; $('skip').onclick = skip; $('next').onclick = nextRound;
+$('back').onclick = () => { stop(); $('game').classList.add('hide'); $('setup').classList.remove('hide'); $('go').textContent = 'Start game'; };
+</script>
+</body>
+</html>
